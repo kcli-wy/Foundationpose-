@@ -1,13 +1,19 @@
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse, Response
+from io import BytesIO
+import importlib.util
+
+from fastapi import FastAPI, File, Form, UploadFile
+from fastapi.responses import JSONResponse
 import uvicorn
-import re
 import torch
 import argparse
-from typing import List, Tuple
-from transformers import Qwen2VLForConditionalGeneration, AutoProcessor
+from typing import List
+from PIL import Image
+from transformers import AutoProcessor, AutoModelForImageTextToText, BitsAndBytesConfig
 from qwen_vl_utils import process_vision_info
-from pydantic import BaseModel
+
+
+def _bitsandbytes_available():
+    return importlib.util.find_spec("bitsandbytes") is not None
 
 
 ############################################
@@ -19,28 +25,49 @@ class Qwen2VLModel:
             weight_path: str, 
             device_map: str = "auto",
             accelerate: bool = False,
+            quantization: str = "none",
     ):
-        if accelerate:
-            self.model = Qwen2VLForConditionalGeneration.from_pretrained(
-                pretrained_model_name_or_path=weight_path,
-                torch_dtype=torch.bfloat16,
-                attn_implementation="flash_attention_2",
-                device_map=device_map,
-            )
+        model_kwargs = {
+            "pretrained_model_name_or_path": weight_path,
+            "device_map": device_map,
+        }
+        quantization_config = self._build_quantization_config(quantization)
+        if quantization_config is not None:
+            model_kwargs["quantization_config"] = quantization_config
+            if accelerate:
+                model_kwargs["attn_implementation"] = "flash_attention_2"
+        elif accelerate:
+            model_kwargs["torch_dtype"] = torch.bfloat16
+            model_kwargs["attn_implementation"] = "flash_attention_2"
         else:
-            self.model = Qwen2VLForConditionalGeneration.from_pretrained(
-                pretrained_model_name_or_path=weight_path, 
-                torch_dtype="auto", 
-                device_map=device_map,
-            )
-            
+            model_kwargs["torch_dtype"] = "auto"
+
+        self.model = AutoModelForImageTextToText.from_pretrained(**model_kwargs)
+        print(self.model.dtype)
         self.processor = AutoProcessor.from_pretrained(
                 pretrained_model_name_or_path=weight_path,
         )
 
+    @staticmethod
+    def _build_quantization_config(quantization: str):
+        if quantization == "none":
+            return None
+        if not _bitsandbytes_available():
+            raise RuntimeError("Qwen quantization requires bitsandbytes. Install bitsandbytes before using --quantization 4bit or 8bit.")
+        if quantization == "4bit":
+            return BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=torch.bfloat16,
+                bnb_4bit_use_double_quant=True,
+            )
+        if quantization == "8bit":
+            return BitsAndBytesConfig(load_in_8bit=True)
+        raise ValueError("quantization should be one of: none, 4bit, 8bit.")
+
     def infer(
             self,
-            image_paths: List[str],
+            images: List[Image.Image],
             text: str, 
     )->str:
         message = [
@@ -49,9 +76,9 @@ class Qwen2VLModel:
                 "content": [
                     {
                         "type": "image",
-                        "image": img_path,
+                        "image": image,
                     }
-                    for img_path in image_paths
+                    for image in images
                 ] + [
                     {
                         "type": "text", 
@@ -90,16 +117,24 @@ class Qwen2VLModel:
 ############################################
 app = FastAPI(title="Qwen2-VL Web API")
 
-class Message(BaseModel):
-    image_paths: List[str]
-    text_input: str
+async def read_uploaded_images(uploaded_images: List[UploadFile]) -> List[Image.Image]:
+    images = []
+    for uploaded_image in uploaded_images:
+        image_bytes = await uploaded_image.read()
+        image = Image.open(BytesIO(image_bytes)).convert("RGB")
+        images.append(image)
+    return images
 
 @app.post("/qwen2_vl")
-async def generate_bounding_box(message: Message):
+async def generate_bounding_box(
+    images: List[UploadFile] = File(...),
+    text_input: str = Form(...),
+):
     try:
+        pil_images = await read_uploaded_images(images)
         output_text = qwen2_vl_model.infer(
-            image_paths=message.image_paths,
-            text=message.text_input,
+            images=pil_images,
+            text=text_input,
         )
         # bbox = _parse_qwen2_vl_output(output_text)
     except Exception as e:
@@ -110,8 +145,9 @@ async def generate_bounding_box(message: Message):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the SAM Web API")
-    parser.add_argument("--weight_path", type=str, default="/workspace/yanwenhao/detection/FoundationPose++/Qwen2-VL/weights", help="The Qwen2-VL weights. You can download it from `https://huggingface.co/collections/Qwen/qwen2-vl-66cee7455501d7126940800d`")
+    parser.add_argument("--weight_path", type=str, default="Qwen2-VL/pretrained_checkpoints/Qwen3-VL-4B-Instruct", help="The Qwen-VL weights")
     parser.add_argument("--accelerate_or_not", type=bool, default=False, help="Run Qwen with half precise and low CUDA memory. Though save the CUDA memory, it may decrease the correctness of the inference result.")
+    parser.add_argument("--quantization", type=str, choices=["none", "4bit", "8bit"], default="4bit", help="Quantize Qwen with bitsandbytes. Use 4bit or 8bit to reduce CUDA memory.")
     parser.add_argument("--port", type=int, default=9003, help="Which port you want deploy your web api on")
     args = parser.parse_args()
 
@@ -119,7 +155,8 @@ if __name__ == "__main__":
     qwen2_vl_model = Qwen2VLModel(
         weight_path = args.weight_path,
         accelerate=args.accelerate_or_not,
+        quantization=args.quantization,
     )
 
     # Start the server
-    uvicorn.run(app, host="localhost", port=args.port)
+    uvicorn.run(app, host="192.168.5.8", port=args.port)

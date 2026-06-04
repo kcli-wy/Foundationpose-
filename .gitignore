@@ -3,7 +3,9 @@
 FoundationPose/bundlesdf/mycuda/
 FoundationPose/mycpp/build/
 FoundationPose/weights/
-Qwen2-VL/weights/
+Qwen2-VL/pretrained_checkpoints/
+sam-hq/pretrained_checkpoints
+Cutie/weights
 pose/
 pose_visualization/
 mask_visualization/
@@ -17,3 +19,10 @@ pose_visualization/
 output_pose.npy
 testcase/
 lego_20fps/
+mustard0/
+test_data/
+
+AGENTS.md
+tests/
+
+sam-hq/segment_anything.egg-info/*

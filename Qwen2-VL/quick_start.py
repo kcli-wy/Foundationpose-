@@ -1,10 +1,10 @@
 import torch
-from transformers import Qwen2VLForConditionalGeneration, AutoTokenizer, AutoProcessor
+from transformers import Qwen2VLForConditionalGeneration, AutoTokenizer, AutoProcessor, AutoModelForImageTextToText
 from qwen_vl_utils import process_vision_info
 
 # default: Load the model on the available device(s)
-model = Qwen2VLForConditionalGeneration.from_pretrained(
-    pretrained_model_name_or_path="/home/admin01/Data/PsiRobot/dataset-postprocess4pkg/src/Qwen2-VL/weights/Qwen2-VL-7B-Instruct", 
+model = AutoModelForImageTextToText.from_pretrained(
+    pretrained_model_name_or_path="Qwen2-VL/pretrained_checkpoints/Qwen3-VL-8B-Instruct", 
     torch_dtype="auto", 
     device_map="auto"
 )
@@ -19,7 +19,7 @@ model = Qwen2VLForConditionalGeneration.from_pretrained(
 
 # default processer
 processor = AutoProcessor.from_pretrained(
-    "/home/admin01/Data/PsiRobot/dataset-postprocess4pkg/src/Qwen2-VL/weights/Qwen2-VL-7B-Instruct",
+    "Qwen2-VL/pretrained_checkpoints/Qwen3-VL-8B-Instruct"
 )
 
 # The default range for the number of visual tokens per image in the model is 4-16384. You can set min_pixels and max_pixels according to your needs, such as a token count range of 256-1280, to balance speed and memory usage.
@@ -33,11 +33,11 @@ messages = [
         "content": [
             {
                 "type": "image",
-                "image": "/home/admin01/Data/AutoPilot/test/global_cam_rgb.png",
+                "image": "/home/lkc/backup_slai_4090/foundationpose/stre_Color_Color.png",
             },
             {
                 "type": "text", 
-                "text": "Describe the content of the picture."
+                "text": "请检测“最靠近相机的担架左前方黑色扶手”。请提供一个稍微宽松、周围留有一定余量的边界框，并以 [xmin, ymin, xmax, ymax] 格式返回坐标。"
             },
         ],
     }

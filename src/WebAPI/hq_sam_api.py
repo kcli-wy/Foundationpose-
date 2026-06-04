@@ -1,3 +1,4 @@
+from io import BytesIO
 import torch
 import numpy as np
 from typing import List
@@ -9,7 +10,6 @@ from fastapi.responses import JSONResponse, Response
 import json
 import argparse
 import uvicorn
-from pydantic import BaseModel
 from PIL import Image
 
 from segment_anything import SamPredictor
@@ -70,43 +70,38 @@ device = (
     else "cpu"
 )
 
-class Message(BaseModel):
-    frame_path: str
-    bbox_xywh: List[int]
-    output_mask_path: str
+async def read_uploaded_image(uploaded_image: UploadFile) -> np.ndarray:
+    image_bytes = await uploaded_image.read()
+    image = Image.open(BytesIO(image_bytes)).convert("RGB")
+    return np.array(image)
 
 @app.post("/hq_sam")
-async def segment_image(message: Message):
+async def segment_image(
+    image: UploadFile = File(...),
+    bbox_xyxy: str = Form(...),
+):
     try:
-        frame = Image.open(message.frame_path)
-        frame = np.array(frame)
-        bbox_xyxy = [
-            message.bbox_xywh[0],
-            message.bbox_xywh[1],
-            message.bbox_xywh[0] + message.bbox_xywh[2],
-            message.bbox_xywh[1] + message.bbox_xywh[3]
-        ]
+        frame = await read_uploaded_image(image)
+        bbox = json.loads(bbox_xyxy)
 
         if frame.shape[2] == 3:
-            image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            image_rgb = frame
         else:
             raise ValueError("The input image should have 3 channels.")
 
         # Perform segmentation
-        mask = sam_model.segment(image_rgb, bbox_xyxy)
+        mask = sam_model.segment(image_rgb, bbox)
 
         # Convert mask to PNG format directly
         mask_uint8 = (mask * 255).astype(np.uint8)
         if mask_uint8.ndim == 3 and mask_uint8.shape[0] == 1:
             mask_uint8 = mask_uint8.squeeze(0)
 
-        # Ensure the output directory exists
-        os.makedirs(os.path.dirname(message.output_mask_path), exist_ok=True)
+        success, encoded_mask = cv2.imencode(".png", mask_uint8)
+        if not success:
+            raise ValueError("Failed to encode mask as PNG.")
 
-        # Save the mask directly as an image file
-        cv2.imwrite(message.output_mask_path, mask_uint8)
-
-        return Response(content="Mask generated successfully", media_type="text/plain", status_code=200)
+        return Response(content=encoded_mask.tobytes(), media_type="image/png", status_code=200)
 
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
@@ -114,16 +109,16 @@ async def segment_image(message: Message):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the SAM Web API")
-    parser.add_argument("--checkpoint_path", type=str, default="/workspace/yanwenhao/detection/FoundationPose++/sam-hq/pretrained_checkpoints/sam_hq_vit_h.pth")
+    parser.add_argument("--checkpoint_path", type=str, default="sam-hq/pretrained_checkpoints/sam_hq_vit_l.pth")
     parser.add_argument("--port", type=int, default=9002)
     args = parser.parse_args()
 
     # Initialize SAM model with the checkpoint path
     sam_model = SAMModel(
-        model_type=os.getenv("HQ_SAM_MODEL_TYPE", "vit_h"),
+        model_type=os.getenv("HQ_SAM_MODEL_TYPE", "vit_l"),
         checkpoint_path=args.checkpoint_path,
         device=device
     )
 
     # Start the server
-    uvicorn.run(app, host="127.0.0.1", port=args.port)
+    uvicorn.run(app, host="192.168.5.8", port=args.port)
