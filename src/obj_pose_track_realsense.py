@@ -15,9 +15,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 FOUNDATIONPOSE_PATH = PROJECT_ROOT / "FoundationPose"
 UTILS_PATH = SCRIPT_DIR / "utils"
-DEFAULT_BBOX_WEB_API_URL = "http://127.0.0.1:9003/qwen2_vl"
-DEFAULT_MASK_WEB_API_URL = "http://127.0.0.1:9002/hq_sam"
+DEFAULT_BBOX_WEB_API_URL = "http://192.168.5.8:9003/qwen2_vl"
+DEFAULT_MASK_WEB_API_URL = "http://192.168.5.8:9002/hq_sam"
 DEFAULT_APPLY_SCALE = 0.75
+DEFAULT_REALSENSE_WARMUP_FRAMES = 30
 
 for path in (PROJECT_ROOT, SCRIPT_DIR, FOUNDATIONPOSE_PATH, UTILS_PATH):
     path_str = str(path)
@@ -529,6 +530,30 @@ def read_realsense_frame(pipeline, align, depth_scale):
     return color_rgb, depth_m, depth_mm
 
 
+def warmup_realsense(pipeline, align, depth_scale) -> int:
+    """丢弃相机启动后的初始有效帧，使 RGB-D 流稳定。
+
+    Args:
+        pipeline: 已启动的 RealSense pipeline。
+        align: 将 depth 对齐到 color 的 RealSense align 对象。
+        depth_scale: RealSense 深度单位到米的比例。
+
+    Returns:
+        已丢弃的有效帧数量。
+    """
+    discarded = 0
+    while discarded < DEFAULT_REALSENSE_WARMUP_FRAMES:
+        color_rgb, depth_m, _ = read_realsense_frame(pipeline, align, depth_scale)
+        if color_rgb is None or depth_m is None:
+            continue
+        discarded += 1
+    print(
+        f"RealSense warmup finished: discarded {discarded} frames",
+        flush=True,
+    )
+    return discarded
+
+
 def load_tracking_mesh(mesh_path: str, apply_scale: float, args, trimesh_add_pure_colored_texture):
     """加载目标 mesh 并应用尺度和可选纯色纹理。
 
@@ -925,6 +950,7 @@ def main():
     pipeline, align, depth_scale, cam_k = start_realsense(args)
 
     try:
+        warmup_realsense(pipeline, align, depth_scale)
         color_rgb, depth_m, depth_mm = None, None, None
         while color_rgb is None:
             color_rgb, depth_m, depth_mm = read_realsense_frame(
